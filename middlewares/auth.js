@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 
 let jwt = null;
 try {
@@ -14,6 +15,7 @@ try {
   // Gracefully handle model resolution
 }
 
+// Verify a JWT signature and expiration using jsonwebtoken or native HMAC fallback
 function verifyJwtToken(token, secret) {
   if (jwt && typeof jwt.verify === 'function') {
     return jwt.verify(token, secret);
@@ -44,10 +46,7 @@ function verifyJwtToken(token, secret) {
   return payload;
 }
 
-/**
- * Authentication middleware.
- * Verifies Bearer JWT and hydrates req.user.
- */
+// Middleware to verify the Bearer JWT and load the user onto req.user
 exports.authenticate = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -60,17 +59,12 @@ exports.authenticate = async (req, res, next) => {
     const config = require('../config/env')();
     const decoded = verifyJwtToken(token, config.JWT_SECRET);
 
-    if (User && typeof User.findById === 'function' && typeof User.findOne === 'function') {
-      try {
-        const user = await User.findById(decoded.id).select('-password');
-        if (user) {
-          req.user = user;
-        } else {
-          req.user = decoded;
-        }
-      } catch (dbErr) {
-        req.user = decoded;
+    if (User && typeof User.findById === 'function' && mongoose.connection.readyState === 1) {
+      const user = await User.findById(decoded.id).select('-password');
+      if (!user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User account no longer exists' });
       }
+      req.user = user;
     } else {
       req.user = decoded;
     }
@@ -84,10 +78,7 @@ exports.authenticate = async (req, res, next) => {
   }
 };
 
-/**
- * Role-based authorization middleware.
- * Case-insensitive comparison against user's assigned role.
- */
+// Middleware factory to restrict route access to specific user roles
 exports.authorizeRoles = (...roles) => {
   const normalizedRoles = roles.map(r => r.toLowerCase());
   return (req, res, next) => {

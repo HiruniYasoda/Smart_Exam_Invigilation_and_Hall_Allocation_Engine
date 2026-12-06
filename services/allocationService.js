@@ -114,23 +114,24 @@ const RANK_HIERARCHY = {
   '-': 99
 };
 
+// Convert a lecturer's string or numeric rank into a sortable priority number
 function getNumericalRank(lecturer) {
   if (typeof lecturer.rank === 'number') return lecturer.rank;
   return RANK_HIERARCHY[lecturer.rank] || 50;
 }
 
-/**
- * Auto-allocates supervisors and invigilators for exams across available academic staff.
- * 
- * Rules:
- * 1. Paper Setter given supervisor priority if available and not on leave (TL).
- * 2. Supervisors selected from senior ranks within same faculty/department.
- * 3. Invigilators must possess rank strictly lower than the lowest supervisor rank.
- * 
- * @param {Array} exams 
- * @param {Array} staffList 
- * @returns {{ assignments: Array, warnings: Array }}
- */
+// Check whether a lecturer matches the subject's faculty or department when specified
+function matchesSubjectScope(lecturer, subject) {
+  if (subject.faculty && lecturer.faculty) {
+    return lecturer.faculty === subject.faculty;
+  }
+  if (subject.department && lecturer.department) {
+    return lecturer.department.toLowerCase() === subject.department.toLowerCase();
+  }
+  return true;
+}
+
+// Automatically allocate halls, supervisors, and invigilators for all exam subjects
 function autoAllocateStaff(exams, staffList, hallList = []) {
   const lecturers = (staffList || []).map(l => ({
     ...l,
@@ -166,16 +167,21 @@ function autoAllocateStaff(exams, staffList, hallList = []) {
         startTime,
         endTime,
         hallId: null,
-        hallName: subject.assignedHall || null,
+        hallName: null,
         supervisors: [],
         invigilators: []
       };
 
-      // 0. Hall Selection (if hall catalog was supplied)
+      // 0. Hall Selection (validate pre-assigned hall for capacity & conflicts, then fallback)
       if (halls.length > 0) {
         let selectedHall = null;
         if (subject.assignedHall) {
-          selectedHall = halls.find(h => h.name === subject.assignedHall) || null;
+          const preferredHall = halls.find(h => h.name === subject.assignedHall) || null;
+          if (preferredHall && isHallAvailable(preferredHall, date, startTime, endTime, totalStudents)) {
+            selectedHall = preferredHall;
+          } else if (preferredHall) {
+            warnings.push(`Pre-assigned hall "${subject.assignedHall}" lacks capacity or has a time conflict for ${subject.code}; selecting alternative hall.`);
+          }
         }
         if (!selectedHall) {
           const availableHalls = findAvailableHalls(halls, date, startTime, endTime, totalStudents);
@@ -194,6 +200,8 @@ function autoAllocateStaff(exams, staffList, hallList = []) {
         } else {
           warnings.push(`No available hall with capacity ${totalStudents} for ${subject.name} (${subject.code}) on ${date}`);
         }
+      } else if (subject.assignedHall) {
+        allocation.hallName = subject.assignedHall;
       }
 
       // 1. Paper Setter Priority
@@ -205,29 +213,43 @@ function autoAllocateStaff(exams, staffList, hallList = []) {
         setter.assignments.push({ date, startTime, endTime });
       }
 
-      // 2. Additional Supervisors from same faculty / senior ranks
-      const eligibleSupervisors = lecturers.filter(l =>
+      // 2. Additional Supervisors from matching scope / senior ranks (with cross-dept fallback)
+      const sameScopeSupervisors = lecturers.filter(l =>
         !l.isTL &&
         isLecturerAvailable(l, date, startTime, endTime) &&
-        (!subject.faculty || l.faculty === subject.faculty) &&
+        matchesSubjectScope(l, subject) &&
         !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
       );
 
-      for (const candidate of eligibleSupervisors) {
+      for (const candidate of sameScopeSupervisors) {
         if (allocation.supervisors.length >= supCount) break;
         allocation.supervisors.push(candidate);
         candidate.assignments.push({ date, startTime, endTime });
       }
 
       if (allocation.supervisors.length < supCount) {
+        const fallbackSupervisors = lecturers.filter(l =>
+          !l.isTL &&
+          isLecturerAvailable(l, date, startTime, endTime) &&
+          !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+        );
+        for (const candidate of fallbackSupervisors) {
+          if (allocation.supervisors.length >= supCount) break;
+          allocation.supervisors.push(candidate);
+          candidate.assignments.push({ date, startTime, endTime });
+        }
+      }
+
+      if (allocation.supervisors.length < supCount) {
         warnings.push(`Insufficient supervisors for ${subject.name} (${subject.code}) on ${date}`);
       }
 
-      // 3. Invigilator Allocation: Rank must be strictly lower than lowest supervisor rank
+      // 3. Invigilator Allocation: Rank must be strictly lower than lowest supervisor rank & not on leave
       const supervisorRanks = allocation.supervisors.map(s => s.numericRank);
       const lowestSupervisorRank = supervisorRanks.length > 0 ? Math.max(...supervisorRanks) : 0;
 
       const eligibleInvigilators = lecturers.filter(l =>
+        !l.isTL &&
         isLecturerAvailable(l, date, startTime, endTime) &&
         l.numericRank > lowestSupervisorRank &&
         !allocation.supervisors.some(s => s._id.toString() === l._id.toString())

@@ -4,6 +4,7 @@ try {
   jwt = require('jsonwebtoken');
 } catch (e) {}
 
+// Sign a JWT token with expiration using jsonwebtoken or native HMAC fallback
 function signJwtToken(payload, secret, expiresIn) {
   if (jwt && typeof jwt.sign === 'function') {
     return jwt.sign(payload, secret, { expiresIn });
@@ -175,7 +176,8 @@ exports.forgotPassword = async (req, res) => {
       user.resetPasswordExpires = Date.now() + 15 * 60 * 1000;
       await user.save();
 
-      const resetLink = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${rawToken}`;
+      const config = require('../config/env')();
+      const resetLink = `${config.FRONTEND_URL}/reset-password?token=${rawToken}`;
       try {
         await sendPasswordResetEmail(user.email, user.username, resetLink);
       } catch (mailError) {
@@ -255,12 +257,10 @@ exports.getUserProfile = async (req, res) => {
   }
 };
 
-/**
- * Update authenticated user profile and linked lecturer record.
- */
+// Update authenticated user profile and linked lecturer record (including leave & unavailability)
 exports.updateUserProfile = async (req, res) => {
   try {
-    const { name, email, department, contact } = req.body;
+    const { name, email, department, contact, isTL, unavailable } = req.body;
     const user = await User.findById(req.user.id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
@@ -287,6 +287,8 @@ exports.updateUserProfile = async (req, res) => {
       if (email !== undefined) lecturer.email = user.email;
       if (department !== undefined && department.trim()) lecturer.department = department.trim();
       if (contact !== undefined) lecturer.contact = contact.trim();
+      if (isTL !== undefined) lecturer.isTL = Boolean(isTL);
+      if (Array.isArray(unavailable)) lecturer.unavailable = unavailable;
       await lecturer.save();
     }
 
@@ -303,28 +305,29 @@ exports.updateUserProfile = async (req, res) => {
   }
 };
 
-/**
- * Student: View exam schedule for their enrolled department.
- */
+// Retrieve upcoming exam timetable for the student's department (case-insensitive)
 exports.getStudentTimetable = async (req, res) => {
   try {
-    const department = req.user.department;
+    const department = (req.user.department || '').trim();
     if (!department) {
       return res.status(400).json({ success: false, message: 'No department assigned to this student profile' });
     }
 
-    const exams = await Exam.find({ 'subjects.department': department, status: { $ne: 'Finished' } })
+    const escapedDept = department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const deptRegex = new RegExp(`^${escapedDept}$`, 'i');
+    const exams = await Exam.find({ 'subjects.department': deptRegex, status: { $ne: 'Finished' } })
       .select('date startTime endTime subjects');
 
+    const normalizedDept = department.toLowerCase();
     const studentView = exams.flatMap(exam =>
       exam.subjects
-        .filter(subject => subject.department === department)
+        .filter(subject => (subject.department || '').trim().toLowerCase() === normalizedDept)
         .map(subject => ({
           date: exam.date,
           time: `${exam.startTime} - ${exam.endTime}`,
           subject: subject.name,
           code: subject.code,
-          totalStudents: subject.studentCount + (subject.repeaters || 0),
+          totalStudents: (subject.studentCount || 0) + (subject.repeaters || 0),
           hall: subject.assignedHall || 'TBD'
         }))
     );

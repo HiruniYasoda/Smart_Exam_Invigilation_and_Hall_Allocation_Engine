@@ -322,6 +322,14 @@ describe('API Integration & Endpoint Protection Tests', () => {
       assert.strictEqual(res.getStatusCode(), 400);
       assert.strictEqual(res.getBody().success, false);
     });
+
+    it('exposes password reset email helpers safely without throwing when SMTP is unconfigured', async () => {
+      const emailUtils = require('../utils/email');
+      assert.strictEqual(typeof emailUtils.sendPasswordResetEmail, 'function');
+      assert.strictEqual(typeof emailUtils.sendNewPasswordEmail, 'function');
+      await emailUtils.sendPasswordResetEmail('user@example.com', 'tester', 'http://localhost:5173/reset-password?token=abc');
+      await emailUtils.sendNewPasswordEmail('user@example.com', 'tester');
+    });
   });
 
 });
