@@ -175,7 +175,8 @@ exports.forgotPassword = async (req, res) => {
       user.resetPasswordExpires = Date.now() + 15 * 60 * 1000;
       await user.save();
 
-      const resetLink = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${rawToken}`;
+      const config = require('../config/env')();
+      const resetLink = `${config.FRONTEND_URL}/reset-password?token=${rawToken}`;
       try {
         await sendPasswordResetEmail(user.email, user.username, resetLink);
       } catch (mailError) {
