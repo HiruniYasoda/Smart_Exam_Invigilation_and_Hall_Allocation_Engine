@@ -5,6 +5,7 @@ const dotenv = require('dotenv');
 const routes = require('./routes/index');
 const { errorHandler } = require('./middlewares/errorHandler');
 const { requestLogger } = require('./middlewares/logger');
+const { securityHeaders, sanitizeRequestInputs } = require('./middlewares/security');
 
 dotenv.config();
 
@@ -33,9 +34,11 @@ app.use(cors({
   credentials: true
 }));
 
-// Body parsing and request logging middlewares
+// Security headers, body parsing, input sanitization, and request logging middlewares
+app.use(securityHeaders);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use(sanitizeRequestInputs);
 if (config.NODE_ENV !== 'test') {
   app.use(requestLogger);
 }
@@ -53,14 +56,26 @@ app.use(errorHandler);
 
 const PORT = config.PORT || 3000;
 
-// Connect to MongoDB before starting the HTTP server
+// Connect to MongoDB before starting the HTTP server and register graceful shutdown hooks
 async function startServer() {
   try {
     await mongoose.connect(config.MONGO_URI);
     console.log('MongoDB connected successfully');
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`Server is running on port ${PORT}`);
     });
+
+    // Gracefully close HTTP connections and MongoDB on termination signals
+    const gracefulShutdown = async (signal) => {
+      console.log(`Received ${signal}. Closing server gracefully...`);
+      server.close(async () => {
+        await mongoose.disconnect();
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+    process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
   } catch (err) {
     console.error('MongoDB connection error:', err.message);
     process.exit(1);

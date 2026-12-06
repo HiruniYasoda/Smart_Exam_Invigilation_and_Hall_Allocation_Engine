@@ -8,6 +8,8 @@ const allocationController = require('../controllers/allocationController');
 const notificationController = require('../controllers/notificationController');
 const dutyPayController = require('../controllers/dutyPayController');
 const { authenticate, authorizeRoles } = require('../middlewares/auth');
+const { validateObjectId, validateExamPayload, buildPagination } = require('../middlewares/validateRequest');
+const { sanitizeRequestInputs, createRateLimiter } = require('../middlewares/security');
 const validateEnv = require('../config/env');
 const config = validateEnv();
 
@@ -329,6 +331,67 @@ describe('API Integration & Endpoint Protection Tests', () => {
       assert.strictEqual(typeof emailUtils.sendNewPasswordEmail, 'function');
       await emailUtils.sendPasswordResetEmail('user@example.com', 'tester', 'http://localhost:5173/reset-password?token=abc');
       await emailUtils.sendNewPasswordEmail('user@example.com', 'tester');
+    });
+  });
+
+  describe('Hardening Middlewares (ObjectId, Exam Payload, Sanitizer, Rate Limiter)', () => {
+    it('rejects malformed ObjectId params with 400 Bad Request', () => {
+      const middleware = validateObjectId('id');
+      const { req, res } = createMockHttp({ params: { id: 'not-a-valid-id' } });
+      let nextCalled = false;
+
+      middleware(req, res, () => { nextCalled = true; });
+      assert.strictEqual(nextCalled, false);
+      assert.strictEqual(res.getStatusCode(), 400);
+    });
+
+    it('rejects exam payloads with endTime before startTime', () => {
+      const { req, res } = createMockHttp({
+        body: {
+          date: '2026-12-10',
+          startTime: '14:00',
+          endTime: '12:00',
+          subjects: [{ name: 'AI', code: 'CS400', department: 'Computing', studentCount: 30 }]
+        }
+      });
+      let nextCalled = false;
+
+      validateExamPayload(req, res, () => { nextCalled = true; });
+      assert.strictEqual(nextCalled, false);
+      assert.strictEqual(res.getStatusCode(), 400);
+    });
+
+    it('strips MongoDB $ operators from body and query objects', () => {
+      const { req, res } = createMockHttp({
+        body: { username: { $ne: '' }, safe: 'ok' },
+        query: { 'nested.key': 'bad', status: 'Assigned' }
+      });
+
+      sanitizeRequestInputs(req, res, () => {});
+      assert.deepStrictEqual(req.body, { username: {}, safe: 'ok' });
+      assert.deepStrictEqual(req.query, { status: 'Assigned' });
+    });
+
+    it('throttles repeated requests when rate limit is exceeded', () => {
+      const limiter = createRateLimiter({ windowMs: 60000, max: 2, enforceInTest: true });
+      const req1 = createMockHttp({ headers: {} }).req;
+      req1.ip = '10.0.0.1';
+      const res1 = createMockHttp().res;
+      const res2 = createMockHttp().res;
+      const res3 = createMockHttp().res;
+
+      let passes = 0;
+      limiter(req1, res1, () => { passes += 1; });
+      limiter(req1, res2, () => { passes += 1; });
+      limiter(req1, res3, () => { passes += 1; });
+
+      assert.strictEqual(passes, 2);
+      assert.strictEqual(res3.getStatusCode(), 429);
+    });
+
+    it('parses optional pagination parameters safely', () => {
+      assert.strictEqual(buildPagination({}), null);
+      assert.deepStrictEqual(buildPagination({ page: '2', limit: '10' }), { page: 2, limit: 10, skip: 10 });
     });
   });
 
