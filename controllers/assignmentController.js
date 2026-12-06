@@ -4,6 +4,7 @@ const Hall = require('../models/Hall');
 const Lecturer = require('../models/Lecturer');
 const { createNotification } = require('../utils/notificationMessage');
 const { findLecturerForUser } = require('../utils/lecturerResolver');
+const { withTransaction } = require('../utils/transaction');
 const allocationService = require('../services/allocationService');
 
 /**
@@ -87,7 +88,47 @@ const viewAllRequests = async (req, res) => {
   }
 };
 
-// Update the workflow status of an assignment request with ownership enforcement
+// Find ranked, conflict-free replacement lecturers for a specific assignment slot
+async function findReplacementCandidates(assignment) {
+  const [lecturers, sameDateAssignments] = await Promise.all([
+    Lecturer.find().lean(),
+    AssignmentRequest.find({
+      date: assignment.date,
+      status: { $nin: ['Finished', 'Rejected'] },
+      _id: { $ne: assignment._id }
+    }).lean()
+  ]);
+
+  const busyMap = new Map();
+  for (const existing of sameDateAssignments) {
+    const slot = { date: existing.date, startTime: existing.startTime, endTime: existing.endTime };
+    for (const staffId of [...(existing.supervisors || []), ...(existing.invigilators || [])]) {
+      const key = staffId.toString();
+      if (!busyMap.has(key)) busyMap.set(key, []);
+      busyMap.get(key).push(slot);
+    }
+  }
+
+  const currentAssigned = new Set([
+    ...(assignment.supervisors || []).map(id => id.toString()),
+    ...(assignment.invigilators || []).map(id => id.toString())
+  ]);
+
+  return lecturers
+    .filter(l => {
+      if (l.isTL || currentAssigned.has(l._id.toString())) return false;
+      const hydrated = { ...l, assignments: busyMap.get(l._id.toString()) || [] };
+      return allocationService.isLecturerAvailable(hydrated, assignment.date, assignment.startTime, assignment.endTime);
+    })
+    .sort((a, b) => {
+      const loadDiff = allocationService.getEffectiveDutyCount(a) - allocationService.getEffectiveDutyCount(b);
+      return loadDiff || (allocationService.getNumericalRank(a) - allocationService.getNumericalRank(b));
+    })
+    .slice(0, 10)
+    .map(l => ({ _id: l._id, name: l.name, email: l.email, department: l.department, rank: l.rank, dutyCount: l.dutyCount || 0 }));
+}
+
+// Update the workflow status of an assignment request, alerting admins and suggesting replacements on rejection
 const updateRequestStatus = async (req, res) => {
   try {
     const { status } = req.body;
@@ -125,10 +166,46 @@ const updateRequestStatus = async (req, res) => {
     request.status = status;
     const updated = await request.save();
 
-    res.status(200).json({ success: true, message: 'Status updated successfully', updated });
+    let suggestedReplacements = [];
+    if (status === 'Rejected') {
+      suggestedReplacements = await findReplacementCandidates(updated);
+      try {
+        const who = lecturer?.name || req.user.username || 'A lecturer';
+        await createNotification(
+          null,
+          `${who} rejected exam duty for ${updated.subjectCode} on ${updated.date} (${updated.startTime}–${updated.endTime}). Please reassign.`,
+          'warning',
+          'Exam Duty Rejected'
+        );
+      } catch (e) {
+        console.error('Rejection notification error:', e.message);
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Status updated successfully',
+      updated,
+      ...(suggestedReplacements.length > 0 ? { suggestedReplacements } : {})
+    });
   } catch (err) {
     console.error('updateRequestStatus error:', err);
     res.status(500).json({ success: false, message: 'Failed to update request status' });
+  }
+};
+
+// Suggest available conflict-free replacement lecturers for a given assignment ID
+const suggestReplacementStaff = async (req, res) => {
+  try {
+    const assignment = await AssignmentRequest.findById(req.params.id);
+    if (!assignment) {
+      return res.status(404).json({ success: false, message: 'Assignment not found' });
+    }
+    const candidates = await findReplacementCandidates(assignment);
+    res.status(200).json({ success: true, candidates });
+  } catch (err) {
+    console.error('suggestReplacementStaff error:', err);
+    res.status(500).json({ success: false, message: 'Failed to find replacement candidates' });
   }
 };
 
@@ -295,10 +372,124 @@ const checkConflicts = async (req, res) => {
   }
 };
 
-// Automatically allocate halls, supervisors, and invigilators for all open exams
+// Separate locked/overridden/finished subjects from open subjects and hydrate existing staff load
+function partitionLockedAssignments(exams, existingAssignments, lecturers, halls) {
+  const lockedKeys = new Set();
+  const previousMap = new Map();
+
+  for (const existing of existingAssignments) {
+    const key = `${existing.examId.toString()}_${existing.subjectCode}`;
+    previousMap.set(key, existing);
+
+    const isLocked =
+      existing.isOverridden ||
+      existing.status === 'Finished' ||
+      existing.status === 'Accepted';
+
+    if (isLocked) {
+      lockedKeys.add(key);
+      const slot = { date: existing.date, startTime: existing.startTime, endTime: existing.endTime };
+      for (const staffId of [...(existing.supervisors || []), ...(existing.invigilators || [])]) {
+        const lec = lecturers.find(l => l._id.toString() === staffId.toString());
+        if (lec) {
+          lec.assignments = [...(lec.assignments || []), slot];
+        }
+      }
+    }
+  }
+
+  const unlockedExams = [];
+  for (const exam of exams) {
+    const openSubjects = (exam.subjects || []).filter(
+      s => !lockedKeys.has(`${exam._id.toString()}_${s.code}`)
+    );
+    if (openSubjects.length > 0) {
+      unlockedExams.push({
+        _id: exam._id,
+        date: exam.date,
+        startTime: exam.startTime,
+        endTime: exam.endTime,
+        subjects: openSubjects
+      });
+    }
+  }
+
+  // Strip bookings belonging ONLY to unlocked exam+subject pairs so locked/finished hall bookings remain protected
+  const unlockedKeys = new Set(
+    unlockedExams.flatMap(e => e.subjects.map(s => `${e._id.toString()}_${s.code}`))
+  );
+  const sanitizedHalls = halls.map(h => ({
+    ...h,
+    bookings: (h.bookings || []).filter(b => {
+      if (!b.examId || !b.subject) return true;
+      return !unlockedKeys.has(`${b.examId.toString()}_${b.subject}`);
+    })
+  }));
+
+  return { unlockedExams, sanitizedHalls, previousMap };
+}
+
+// Recompute and sync persistent dutyCount on all Lecturer documents from active/finished assignments
+async function syncLecturerDutyCounts(sessionOpt = {}) {
+  const counts = new Map();
+  const activeAssignments = await AssignmentRequest.find(
+    { status: { $in: ['Assigned', 'Accepted', 'Finished'] } },
+    'supervisors invigilators',
+    sessionOpt
+  ).lean();
+
+  for (const a of activeAssignments) {
+    for (const id of [...(a.supervisors || []), ...(a.invigilators || [])]) {
+      const key = id.toString();
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+  }
+
+  const lecturers = await Lecturer.find({}, '_id', sessionOpt).lean();
+  await Promise.all(
+    lecturers.map(l =>
+      Lecturer.updateOne(
+        { _id: l._id },
+        { $set: { dutyCount: counts.get(l._id.toString()) || 0 } },
+        sessionOpt
+      )
+    )
+  );
+}
+
+// Dispatch duty notifications only for lecturers whose assignment changed or is newly created
+async function diffAndNotifyDutyChanges(previousMap, nextAssignments) {
+  for (const alloc of nextAssignments) {
+    const key = `${alloc.examId.toString()}_${alloc.subjectCode}`;
+    const prev = previousMap.get(key);
+    const prevSupSet = new Set((prev?.supervisors || []).map(id => id.toString()));
+    const prevInvSet = new Set((prev?.invigilators || []).map(id => id.toString()));
+    const hallChanged = Boolean(prev && (prev.hall || '') !== (alloc.hall || ''));
+
+    const staffRoles = [
+      ...alloc.supervisorIds.map(id => ({ id, role: 'Supervisor', wasSame: !hallChanged && prevSupSet.has(id.toString()) })),
+      ...alloc.invigilatorIds.map(id => ({ id, role: 'Invigilator', wasSame: !hallChanged && prevInvSet.has(id.toString()) }))
+    ];
+
+    for (const { id, role, wasSame } of staffRoles) {
+      if (wasSame) continue;
+      try {
+        const lecturerDoc = await Lecturer.findById(id).select('userId name').lean();
+        if (lecturerDoc?.userId) {
+          const msg = `You have been assigned as ${role} for ${alloc.subjectName} (${alloc.subjectCode}) on ${alloc.date} ${alloc.startTime}–${alloc.endTime}${alloc.hall ? ` at ${alloc.hall}` : ''}.`;
+          await createNotification(lecturerDoc.userId, msg, 'duty', 'Exam Duty Assigned');
+        }
+      } catch (e) {
+        console.error('Lecturer duty notification error:', e.message);
+      }
+    }
+  }
+}
+
+// Automatically allocate halls, supervisors, and invigilators for open unlocked exam subjects inside a transaction
 const autoAssignInvigilators = async (req, res) => {
   try {
-    const exams = await Exam.find({ status: { $ne: 'Finished' } });
+    const exams = await Exam.find({ status: { $nin: ['Finished', 'Locked'] } });
     const lecturers = await Lecturer.find().lean();
     const halls = await Hall.find().lean();
 
@@ -310,93 +501,91 @@ const autoAssignInvigilators = async (req, res) => {
       });
     }
 
-    const openExamIds = new Set(exams.map(e => e._id.toString()));
-    const sanitizedHalls = halls.map(h => ({
-      ...h,
-      bookings: (h.bookings || []).filter(b => !b.examId || !openExamIds.has(b.examId.toString()))
-    }));
+    const existingAssignments = await AssignmentRequest.find().lean();
+    const { unlockedExams, sanitizedHalls, previousMap } = partitionLockedAssignments(
+      exams,
+      existingAssignments,
+      lecturers,
+      halls
+    );
 
-    const { assignments, warnings } = allocationService.autoAllocateStaff(exams, lecturers, sanitizedHalls);
+    if (unlockedExams.length === 0) {
+      return res.status(200).json({
+        success: true,
+        message: 'All open exam subjects are already locked, accepted, or manually overridden.',
+        data: [],
+        warnings: []
+      });
+    }
 
-    // Persist allocations, exam metadata, and synced hall bookings
-    for (const alloc of assignments) {
-      await AssignmentRequest.findOneAndUpdate(
-        { examId: alloc.examId, subjectCode: alloc.subjectCode },
-        {
-          examId: alloc.examId,
-          subjectCode: alloc.subjectCode,
-          subjectName: alloc.subjectName,
-          department: alloc.department,
-          studentCount: alloc.studentCount,
-          date: alloc.date,
-          startTime: alloc.startTime,
-          endTime: alloc.endTime,
-          hallId: alloc.hallId || null,
-          hall: alloc.hall || '',
-          supervisors: alloc.supervisorIds,
-          invigilators: alloc.invigilatorIds,
-          status: 'Assigned'
-        },
-        { upsert: true, new: true }
-      );
+    const { assignments, warnings } = allocationService.autoAllocateStaff(unlockedExams, lecturers, sanitizedHalls);
 
-      // Sync summary fields onto the Exam subject subdocument
-      const examDoc = exams.find(e => e._id.toString() === alloc.examId.toString());
-      if (examDoc) {
-        const subjectDoc = examDoc.subjects.find(s => s.code === alloc.subjectCode);
-        if (subjectDoc) {
-          subjectDoc.assignedHall = alloc.hall || '';
-          subjectDoc.assignedSupervisor = alloc.supervisorNames.join(', ');
-          subjectDoc.assignedInvigilator = alloc.invigilatorNames.join(', ');
-        }
-      }
+    // Persist allocations, exam metadata, hall bookings, and duty counts atomically
+    await withTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
 
-      // Remove stale hall bookings for this exam+subject before inserting the current hall booking
-      await Hall.updateMany(
-        { 'bookings.examId': alloc.examId, 'bookings.subject': alloc.subjectCode },
-        { $pull: { bookings: { examId: alloc.examId, subject: alloc.subjectCode } } }
-      );
-
-      if (alloc.hallId) {
-        await Hall.updateOne(
-          { _id: alloc.hallId },
+      for (const alloc of assignments) {
+        await AssignmentRequest.findOneAndUpdate(
+          { examId: alloc.examId, subjectCode: alloc.subjectCode },
           {
-            $push: {
-              bookings: {
-                date: alloc.date,
-                startTime: alloc.startTime,
-                endTime: alloc.endTime,
-                subject: alloc.subjectCode,
-                examId: alloc.examId
-              }
-            }
-          }
+            examId: alloc.examId,
+            subjectCode: alloc.subjectCode,
+            subjectName: alloc.subjectName,
+            department: alloc.department,
+            studentCount: alloc.studentCount,
+            date: alloc.date,
+            startTime: alloc.startTime,
+            endTime: alloc.endTime,
+            hallId: alloc.hallId || null,
+            hall: alloc.hall || '',
+            supervisors: alloc.supervisorIds,
+            invigilators: alloc.invigilatorIds,
+            status: 'Assigned',
+            isOverridden: false
+          },
+          { upsert: true, new: true, ...sessionOpt }
         );
-      }
-    }
 
-    await Promise.all(exams.map(e => e.save()));
-
-    // Notify each assigned lecturer of their new duty
-    for (const alloc of assignments) {
-      const allStaffIds = [
-        ...alloc.supervisorIds.map(id => ({ id, role: 'Supervisor' })),
-        ...alloc.invigilatorIds.map(id => ({ id, role: 'Invigilator' }))
-      ];
-
-      for (const { id, role } of allStaffIds) {
-        try {
-          // Resolve Lecturer._id → User.userId for notification targeting
-          const lecturerDoc = await Lecturer.findById(id).select('userId name').lean();
-          if (lecturerDoc?.userId) {
-            const msg = `You have been assigned as ${role} for ${alloc.subjectName} (${alloc.subjectCode}) on ${alloc.date} ${alloc.startTime}–${alloc.endTime}${alloc.hall ? ` at ${alloc.hall}` : ''}.`;
-            await createNotification(lecturerDoc.userId, msg, 'duty', 'Exam Duty Assigned');
+        const examDoc = exams.find(e => e._id.toString() === alloc.examId.toString());
+        if (examDoc) {
+          const subjectDoc = examDoc.subjects.find(s => s.code === alloc.subjectCode);
+          if (subjectDoc) {
+            subjectDoc.assignedHall = alloc.hall || '';
+            subjectDoc.assignedSupervisor = alloc.supervisorNames.join(', ');
+            subjectDoc.assignedInvigilator = alloc.invigilatorNames.join(', ');
           }
-        } catch (e) {
-          console.error('Lecturer duty notification error:', e.message);
+        }
+
+        await Hall.updateMany(
+          { 'bookings.examId': alloc.examId, 'bookings.subject': alloc.subjectCode },
+          { $pull: { bookings: { examId: alloc.examId, subject: alloc.subjectCode } } },
+          sessionOpt
+        );
+
+        if (alloc.hallId) {
+          await Hall.updateOne(
+            { _id: alloc.hallId },
+            {
+              $push: {
+                bookings: {
+                  date: alloc.date,
+                  startTime: alloc.startTime,
+                  endTime: alloc.endTime,
+                  subject: alloc.subjectCode,
+                  examId: alloc.examId
+                }
+              }
+            },
+            sessionOpt
+          );
         }
       }
-    }
+
+      await Promise.all(exams.map(e => e.save(sessionOpt)));
+      await syncLecturerDutyCounts(sessionOpt);
+    });
+
+    await diffAndNotifyDutyChanges(previousMap, assignments);
 
     // Notify administrator of any staffing shortages
     if (warnings.length > 0) {
@@ -426,6 +615,7 @@ module.exports = {
   getLecturerSchedule,
   viewAllRequests,
   updateRequestStatus,
+  suggestReplacementStaff,
   markSessionAsFinished,
   checkConflicts,
   autoAssignInvigilators
