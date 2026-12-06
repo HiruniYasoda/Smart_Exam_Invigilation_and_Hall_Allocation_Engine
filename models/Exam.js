@@ -24,6 +24,11 @@ const ExamSchema = new mongoose.Schema({
     enum: ['Open', 'Locked', 'Finished'],
     default: 'Open'
   }
+}, {
+  timestamps: true
 });
+
+ExamSchema.index({ date: 1, status: 1 });
+ExamSchema.index({ 'subjects.department': 1 });
 
 module.exports = mongoose.model('Exam', ExamSchema);

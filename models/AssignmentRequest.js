@@ -17,9 +17,15 @@ const AssignmentRequestSchema = new mongoose.Schema({
     type: String,
     enum: ['pending', 'Assigned', 'Accepted', 'Rejected', 'Finished'],
     default: 'Assigned'
-  }
+  },
+  isOverridden: { type: Boolean, default: false }
 }, {
   timestamps: true
 });
+
+AssignmentRequestSchema.index({ examId: 1, subjectCode: 1 }, { unique: true });
+AssignmentRequestSchema.index({ date: 1, status: 1 });
+AssignmentRequestSchema.index({ supervisors: 1 });
+AssignmentRequestSchema.index({ invigilators: 1 });
 
 module.exports = mongoose.model('AssignmentRequest', AssignmentRequestSchema);

@@ -21,4 +21,7 @@ const NotificationSchema = new mongoose.Schema({
   timestamps: true
 });
 
+NotificationSchema.index({ recipientUserId: 1, createdAt: -1 });
+NotificationSchema.index({ recipientRole: 1, createdAt: -1 });
+
 module.exports = mongoose.model('Notification', NotificationSchema);
