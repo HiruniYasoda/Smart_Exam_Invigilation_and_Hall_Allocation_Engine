@@ -15,6 +15,7 @@ const NotificationSchema = new mongoose.Schema({
     default: 'announcement'
   },
   isRead: { type: Boolean, default: false },
+  readBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
 }, {
   timestamps: true

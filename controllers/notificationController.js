@@ -1,8 +1,6 @@
 const Notification = require('../models/Notification');
 
-/**
- * Send a new notification to a specific user or broadcast to a role.
- */
+// Send a new notification to a specific user or broadcast to a role
 exports.sendNotification = async (req, res) => {
   try {
     const { title, message, recipientUserId, recipientRole = 'lecturer', type = 'announcement' } = req.body;
@@ -31,9 +29,7 @@ exports.sendNotification = async (req, res) => {
   }
 };
 
-/**
- * Admin: Retrieve all sent notifications.
- */
+// Retrieve all sent notifications for administrative auditing
 exports.getAllNotificationsAdmin = async (req, res) => {
   try {
     const notifications = await Notification.find()
@@ -49,22 +45,26 @@ exports.getAllNotificationsAdmin = async (req, res) => {
   }
 };
 
-/**
- * Authenticated user: Retrieve personal and role-broadcast notifications.
- */
+// Retrieve personal and role-broadcast notifications with per-user read status
 exports.getMyNotifications = async (req, res) => {
   try {
-    const userId = req.user._id || req.user.id;
+    const userId = (req.user._id || req.user.id).toString();
     const role = (req.user.role || 'lecturer').toLowerCase();
 
-    const notifications = await Notification.find({
+    const rawNotifications = await Notification.find({
       $or: [
         { recipientUserId: userId },
         { recipientUserId: null, recipientRole: { $in: ['all', role] } }
       ]
     })
       .sort({ createdAt: -1 })
-      .limit(100);
+      .limit(100)
+      .lean();
+
+    const notifications = rawNotifications.map(n => ({
+      ...n,
+      isRead: Boolean(n.isRead || (n.readBy || []).some(id => id.toString() === userId))
+    }));
 
     res.status(200).json({ success: true, notifications });
   } catch (error) {
@@ -73,20 +73,31 @@ exports.getMyNotifications = async (req, res) => {
   }
 };
 
-/**
- * Authenticated user: Mark a notification as read.
- */
+// Mark a personal or broadcast notification as read for the current user
 exports.markAsRead = async (req, res) => {
   try {
-    const notification = await Notification.findByIdAndUpdate(
-      req.params.id,
-      { isRead: true },
-      { new: true }
-    );
+    const userId = req.user._id || req.user.id;
+    const role = (req.user.role || 'lecturer').toLowerCase();
+    const existing = await Notification.findById(req.params.id);
 
-    if (!notification) {
+    if (!existing) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
     }
+
+    const isRecipient = existing.recipientUserId
+      ? existing.recipientUserId.toString() === userId.toString()
+      : ['all', role].includes(existing.recipientRole);
+
+    if (!isRecipient && role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Forbidden: You cannot modify this notification' });
+    }
+
+    const updateQuery = existing.recipientUserId
+      ? { $set: { isRead: true }, $addToSet: { readBy: userId } }
+      : { $addToSet: { readBy: userId } };
+
+    const updated = await Notification.findByIdAndUpdate(req.params.id, updateQuery, { new: true }).lean();
+    const notification = { ...updated, isRead: true };
 
     res.status(200).json({ success: true, notification });
   } catch (error) {
