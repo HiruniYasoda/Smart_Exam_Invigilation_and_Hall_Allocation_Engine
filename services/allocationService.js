@@ -120,6 +120,13 @@ function getNumericalRank(lecturer) {
   return RANK_HIERARCHY[lecturer.rank] || 50;
 }
 
+// Calculate total duties for a lecturer including baseline dutyCount and newly allocated slots
+function getEffectiveDutyCount(lecturer) {
+  const baseCount = Number(lecturer.dutyCount) || 0;
+  const sessionCount = Array.isArray(lecturer.assignments) ? lecturer.assignments.length : 0;
+  return baseCount + sessionCount;
+}
+
 // Check whether a lecturer matches the subject's faculty or department when specified
 function matchesSubjectScope(lecturer, subject) {
   if (subject.faculty && lecturer.faculty) {
@@ -129,6 +136,15 @@ function matchesSubjectScope(lecturer, subject) {
     return lecturer.department.toLowerCase() === subject.department.toLowerCase();
   }
   return true;
+}
+
+// Sort candidate lecturers by rank first then workload, or by workload first for fair rotation
+function sortCandidatesByWorkload(candidates, preferWorkloadFirst = false) {
+  return [...candidates].sort((a, b) => {
+    const rankDiff = a.numericRank - b.numericRank;
+    const loadDiff = getEffectiveDutyCount(a) - getEffectiveDutyCount(b);
+    return preferWorkloadFirst ? (loadDiff || rankDiff) : (rankDiff || loadDiff);
+  });
 }
 
 // Automatically allocate halls, supervisors, and invigilators for all exam subjects
@@ -213,12 +229,15 @@ function autoAllocateStaff(exams, staffList, hallList = []) {
         setter.assignments.push({ date, startTime, endTime });
       }
 
-      // 2. Additional Supervisors from matching scope / senior ranks (with cross-dept fallback)
-      const sameScopeSupervisors = lecturers.filter(l =>
-        !l.isTL &&
-        isLecturerAvailable(l, date, startTime, endTime) &&
-        matchesSubjectScope(l, subject) &&
-        !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+      // 2. Additional Supervisors from matching scope / senior ranks (balanced by workload)
+      const sameScopeSupervisors = sortCandidatesByWorkload(
+        lecturers.filter(l =>
+          !l.isTL &&
+          isLecturerAvailable(l, date, startTime, endTime) &&
+          matchesSubjectScope(l, subject) &&
+          !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+        ),
+        false
       );
 
       for (const candidate of sameScopeSupervisors) {
@@ -228,10 +247,13 @@ function autoAllocateStaff(exams, staffList, hallList = []) {
       }
 
       if (allocation.supervisors.length < supCount) {
-        const fallbackSupervisors = lecturers.filter(l =>
-          !l.isTL &&
-          isLecturerAvailable(l, date, startTime, endTime) &&
-          !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+        const fallbackSupervisors = sortCandidatesByWorkload(
+          lecturers.filter(l =>
+            !l.isTL &&
+            isLecturerAvailable(l, date, startTime, endTime) &&
+            !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+          ),
+          false
         );
         for (const candidate of fallbackSupervisors) {
           if (allocation.supervisors.length >= supCount) break;
@@ -244,15 +266,18 @@ function autoAllocateStaff(exams, staffList, hallList = []) {
         warnings.push(`Insufficient supervisors for ${subject.name} (${subject.code}) on ${date}`);
       }
 
-      // 3. Invigilator Allocation: Rank must be strictly lower than lowest supervisor rank & not on leave
+      // 3. Invigilator Allocation: Rank strictly lower than lowest supervisor & rotated by workload
       const supervisorRanks = allocation.supervisors.map(s => s.numericRank);
       const lowestSupervisorRank = supervisorRanks.length > 0 ? Math.max(...supervisorRanks) : 0;
 
-      const eligibleInvigilators = lecturers.filter(l =>
-        !l.isTL &&
-        isLecturerAvailable(l, date, startTime, endTime) &&
-        l.numericRank > lowestSupervisorRank &&
-        !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+      const eligibleInvigilators = sortCandidatesByWorkload(
+        lecturers.filter(l =>
+          !l.isTL &&
+          isLecturerAvailable(l, date, startTime, endTime) &&
+          l.numericRank > lowestSupervisorRank &&
+          !allocation.supervisors.some(s => s._id.toString() === l._id.toString())
+        ),
+        true
       );
 
       for (const candidate of eligibleInvigilators) {
@@ -297,5 +322,7 @@ module.exports = {
   isLecturerAvailable,
   isHallAvailable,
   findAvailableHalls,
+  getNumericalRank,
+  getEffectiveDutyCount,
   autoAllocateStaff
 };

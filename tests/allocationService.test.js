@@ -282,6 +282,28 @@ describe('Allocation Service - Unit Tests', () => {
       const { assignments } = autoAllocateStaff(singleExam, staffWithLeave);
       assert.deepStrictEqual(assignments[0].invigilatorIds, ['l2']);
     });
+
+    it('rotates invigilation duties fairly based on workload dutyCount', () => {
+      const staffByWorkload = [
+        { _id: 'p1', name: 'Prof. Silva', rank: 'Professor', isTL: false, department: 'Computing', dutyCount: 0, assignments: [] },
+        { _id: 'l_busy', name: 'Busy Lecturer', rank: 'Lecturer', isTL: false, department: 'Computing', dutyCount: 5, assignments: [] },
+        { _id: 'l_free', name: 'Free Lecturer', rank: 'Lecturer (Probationary)', isTL: false, department: 'Computing', dutyCount: 0, assignments: [] }
+      ];
+      const exam = [
+        {
+          _id: 'exam_6',
+          date: '2026-12-17',
+          startTime: '09:00',
+          endTime: '11:00',
+          subjects: [
+            { code: 'CS106', name: 'Logic', department: 'Computing', studentCount: 20, setterId: 'p1' }
+          ]
+        }
+      ];
+
+      const { assignments } = autoAllocateStaff(exam, staffByWorkload);
+      assert.deepStrictEqual(assignments[0].invigilatorIds, ['l_free']);
+    });
   });
 
 });
