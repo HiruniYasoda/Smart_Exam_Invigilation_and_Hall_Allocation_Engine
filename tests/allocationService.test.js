@@ -238,6 +238,50 @@ describe('Allocation Service - Unit Tests', () => {
       assert.strictEqual(assignments[0].hall, 'Small Hall');
       assert.strictEqual(assignments[1].hall, 'Main Hall');
     });
+
+    it('rejects pre-assigned hall lacking capacity and falls back to suitable hall', () => {
+      const halls = [
+        { _id: 'h1', name: 'Small Hall', capacity: 30, bookings: [] },
+        { _id: 'h2', name: 'Large Hall', capacity: 100, bookings: [] }
+      ];
+      const examWithSmallHall = [
+        {
+          _id: 'exam_4',
+          date: '2026-12-15',
+          startTime: '09:00',
+          endTime: '11:00',
+          subjects: [
+            { code: 'CS401', name: 'Cloud', department: 'Computing', studentCount: 50, assignedHall: 'Small Hall', setterId: 'p1' }
+          ]
+        }
+      ];
+
+      const { assignments, warnings } = autoAllocateStaff(examWithSmallHall, mockStaff, halls);
+      assert.strictEqual(assignments[0].hall, 'Large Hall');
+      assert.strictEqual(warnings.some(w => /Pre-assigned hall/i.test(w)), true);
+    });
+
+    it('excludes lecturers on academic leave (isTL) from invigilator pool', () => {
+      const staffWithLeave = [
+        { _id: 'p1', name: 'Prof. Silva', rank: 'Professor', isTL: false, department: 'Computing', assignments: [] },
+        { _id: 'l1', name: 'On Leave', rank: 'Lecturer (Probationary)', isTL: true, department: 'Computing', assignments: [] },
+        { _id: 'l2', name: 'Available Inv', rank: 'Lecturer (Probationary)', isTL: false, department: 'Computing', assignments: [] }
+      ];
+      const singleExam = [
+        {
+          _id: 'exam_5',
+          date: '2026-12-16',
+          startTime: '09:00',
+          endTime: '11:00',
+          subjects: [
+            { code: 'CS105', name: 'Intro CS', department: 'Computing', studentCount: 20, setterId: 'p1' }
+          ]
+        }
+      ];
+
+      const { assignments } = autoAllocateStaff(singleExam, staffWithLeave);
+      assert.deepStrictEqual(assignments[0].invigilatorIds, ['l2']);
+    });
   });
 
 });
