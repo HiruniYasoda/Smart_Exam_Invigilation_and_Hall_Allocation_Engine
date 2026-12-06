@@ -10,8 +10,9 @@ function signJwtToken(payload, secret, expiresIn) {
     return jwt.sign(payload, secret, { expiresIn });
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const body = Buffer.from(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 7200 })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ ...payload, iat: nowSec, exp: nowSec + 7200 })).toString('base64url');
   const signature = crypto.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
 }
@@ -23,14 +24,12 @@ const { findLecturerForUser } = require('../utils/lecturerResolver');
 const { sendPasswordResetEmail, sendNewPasswordEmail } = require('../utils/email');
 const { hashPassword, comparePassword, hashToken } = require('../utils/passwordUtils');
 
-/**
- * Register a new user with hashed credentials.
- */
+// Register a new user account with hashed password and optional linked lecturer profile
 exports.registerUser = async (req, res) => {
   const { username, password, role, email, department } = req.body;
 
   try {
-    if (!username || !password || !email) {
+    if (typeof username !== 'string' || typeof password !== 'string' || typeof email !== 'string' || !username.trim() || !password || !email.trim()) {
       return res.status(400).json({ success: false, message: 'Username, password, and email are required' });
     }
 
@@ -104,14 +103,12 @@ exports.registerUser = async (req, res) => {
   }
 };
 
-/**
- * Authenticate user credentials and return JWT.
- */
+// Authenticate user credentials and issue a signed JWT token
 exports.loginUser = async (req, res) => {
   const { username, password } = req.body;
 
   try {
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
       return res.status(400).json({ success: false, message: 'Username and password are required' });
     }
 
@@ -152,15 +149,12 @@ exports.loginUser = async (req, res) => {
   }
 };
 
-/**
- * Request password reset token.
- * Prevents account enumeration by always returning a generic success message.
- */
+// Request a single-use password reset token without leaking whether the email exists
 exports.forgotPassword = async (req, res) => {
   const { email } = req.body;
 
   try {
-    if (!email) {
+    if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ success: false, message: 'Email address is required' });
     }
 
@@ -196,14 +190,12 @@ exports.forgotPassword = async (req, res) => {
   }
 };
 
-/**
- * Reset password using hashed single-use token.
- */
+// Reset password using hashed single-use token and invalidate prior JWT sessions
 exports.resetPassword = async (req, res) => {
   const { token, newPassword } = req.body;
 
   try {
-    if (!token || !newPassword) {
+    if (typeof token !== 'string' || typeof newPassword !== 'string' || !token.trim() || !newPassword) {
       return res.status(400).json({ success: false, message: 'Reset token and new password are required' });
     }
 
@@ -223,6 +215,7 @@ exports.resetPassword = async (req, res) => {
     }
 
     user.password = await hashPassword(newPassword);
+    user.passwordChangedAt = new Date();
     user.resetPasswordToken = undefined;
     user.resetPasswordExpires = undefined;
     await user.save();

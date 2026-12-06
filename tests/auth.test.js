@@ -1,7 +1,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const { hashPassword, comparePassword, hashToken } = require('../utils/passwordUtils');
-const { authorizeRoles } = require('../middlewares/auth');
+const { authorizeRoles, isTokenIssuedBeforePasswordChange } = require('../middlewares/auth');
 
 describe('Security & Authentication - Unit Tests', () => {
 
@@ -120,6 +120,17 @@ describe('Security & Authentication - Unit Tests', () => {
 
       middleware(req, res, () => {});
       assert.strictEqual(statusCode, 403);
+    });
+  });
+
+  describe('Password-Change Token Invalidation', () => {
+    it('flags tokens issued prior to passwordChangedAt as invalid', () => {
+      const changedAt = new Date('2026-12-01T12:00:00Z');
+      const oldIat = Math.floor(changedAt.getTime() / 1000) - 60;
+      const newIat = Math.floor(changedAt.getTime() / 1000) + 60;
+
+      assert.strictEqual(isTokenIssuedBeforePasswordChange({ iat: oldIat }, { passwordChangedAt: changedAt }), true);
+      assert.strictEqual(isTokenIssuedBeforePasswordChange({ iat: newIat }, { passwordChangedAt: changedAt }), false);
     });
   });
 

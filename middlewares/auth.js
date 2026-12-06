@@ -46,6 +46,15 @@ function verifyJwtToken(token, secret) {
   return payload;
 }
 
+// Check whether a JWT was issued before the user's latest password reset
+function isTokenIssuedBeforePasswordChange(decoded, user) {
+  if (!user?.passwordChangedAt || !decoded?.iat) {
+    return false;
+  }
+  const changedTimestamp = Math.floor(new Date(user.passwordChangedAt).getTime() / 1000);
+  return decoded.iat < changedTimestamp;
+}
+
 // Middleware to verify the Bearer JWT and load the user onto req.user
 exports.authenticate = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -64,6 +73,9 @@ exports.authenticate = async (req, res, next) => {
       if (!user) {
         return res.status(401).json({ success: false, message: 'Unauthorized: User account no longer exists' });
       }
+      if (isTokenIssuedBeforePasswordChange(decoded, user)) {
+        return res.status(401).json({ success: false, message: 'Session invalidated after password change. Please log in again' });
+      }
       req.user = user;
     } else {
       req.user = decoded;
@@ -77,6 +89,8 @@ exports.authenticate = async (req, res, next) => {
     return res.status(401).json({ success: false, message: 'Unauthorized: Invalid authentication token' });
   }
 };
+
+exports.isTokenIssuedBeforePasswordChange = isTokenIssuedBeforePasswordChange;
 
 // Middleware factory to restrict route access to specific user roles
 exports.authorizeRoles = (...roles) => {
