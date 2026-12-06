@@ -304,28 +304,29 @@ exports.updateUserProfile = async (req, res) => {
   }
 };
 
-/**
- * Student: View exam schedule for their enrolled department.
- */
+// Retrieve upcoming exam timetable for the student's department (case-insensitive)
 exports.getStudentTimetable = async (req, res) => {
   try {
-    const department = req.user.department;
+    const department = (req.user.department || '').trim();
     if (!department) {
       return res.status(400).json({ success: false, message: 'No department assigned to this student profile' });
     }
 
-    const exams = await Exam.find({ 'subjects.department': department, status: { $ne: 'Finished' } })
+    const escapedDept = department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const deptRegex = new RegExp(`^${escapedDept}$`, 'i');
+    const exams = await Exam.find({ 'subjects.department': deptRegex, status: { $ne: 'Finished' } })
       .select('date startTime endTime subjects');
 
+    const normalizedDept = department.toLowerCase();
     const studentView = exams.flatMap(exam =>
       exam.subjects
-        .filter(subject => subject.department === department)
+        .filter(subject => (subject.department || '').trim().toLowerCase() === normalizedDept)
         .map(subject => ({
           date: exam.date,
           time: `${exam.startTime} - ${exam.endTime}`,
           subject: subject.name,
           code: subject.code,
-          totalStudents: subject.studentCount + (subject.repeaters || 0),
+          totalStudents: (subject.studentCount || 0) + (subject.repeaters || 0),
           hall: subject.assignedHall || 'TBD'
         }))
     );

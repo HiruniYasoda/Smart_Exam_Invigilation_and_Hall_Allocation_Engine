@@ -1,13 +1,14 @@
 const Lecturer = require('../models/Lecturer');
 const User = require('../models/User');
+const Exam = require('../models/Exam');
 const AssignmentRequest = require('../models/AssignmentRequest');
 const { checkTimeOverlap } = require('../services/allocationService');
 const { findLecturerForUser } = require('../utils/lecturerResolver');
 
-// Create Lecturer
+// Create a lecturer profile and link to any matching User account by email
 exports.createLecturer = async (req, res) => {
   try {
-    const { name, email, department, rank, contact } = req.body;
+    const { name, email, department, rank, contact, isTL, unavailable } = req.body;
     if (!name || !email || !department) {
       return res.status(400).json({ error: 'Name, email, and department are required' });
     }
@@ -25,7 +26,9 @@ exports.createLecturer = async (req, res) => {
       email: normalizedEmail,
       department: department.trim(),
       rank: rank || '-',
-      contact: contact ? contact.trim() : ''
+      contact: contact ? contact.trim() : '',
+      isTL: Boolean(isTL),
+      unavailable: Array.isArray(unavailable) ? unavailable : []
     });
 
     res.status(201).json(lecturer);
@@ -35,10 +38,22 @@ exports.createLecturer = async (req, res) => {
   }
 };
 
-// Update Lecturer
+// Update whitelisted fields on a lecturer profile
 exports.updateLecturer = async (req, res) => {
   try {
-    const lecturer = await Lecturer.findByIdAndUpdate(req.params.id, req.body, {
+    const { name, email, department, rank, contact, isTL, availability, unavailable } = req.body;
+    const updates = {};
+
+    if (name !== undefined) updates.name = String(name).trim();
+    if (email !== undefined) updates.email = String(email).trim().toLowerCase();
+    if (department !== undefined) updates.department = String(department).trim();
+    if (rank !== undefined) updates.rank = rank;
+    if (contact !== undefined) updates.contact = String(contact).trim();
+    if (isTL !== undefined) updates.isTL = Boolean(isTL);
+    if (Array.isArray(availability)) updates.availability = availability;
+    if (Array.isArray(unavailable)) updates.unavailable = unavailable;
+
+    const lecturer = await Lecturer.findByIdAndUpdate(req.params.id, updates, {
       new: true,
       runValidators: true
     });
@@ -52,13 +67,26 @@ exports.updateLecturer = async (req, res) => {
   }
 };
 
-// Delete Lecturer
+// Delete a lecturer and remove their ID from assignments and exam setter references
 exports.deleteLecturer = async (req, res) => {
   try {
     const lecturer = await Lecturer.findByIdAndDelete(req.params.id);
     if (!lecturer) {
       return res.status(404).json({ success: false, message: 'Lecturer not found' });
     }
+
+    await Promise.all([
+      AssignmentRequest.updateMany(
+        { $or: [{ supervisors: lecturer._id }, { invigilators: lecturer._id }] },
+        { $pull: { supervisors: lecturer._id, invigilators: lecturer._id } }
+      ),
+      Exam.updateMany(
+        { 'subjects.setterId': lecturer._id },
+        { $unset: { 'subjects.$[s].setterId': '' } },
+        { arrayFilters: [{ 's.setterId': lecturer._id }] }
+      )
+    ]);
+
     res.status(200).json({ success: true, message: 'Lecturer deleted successfully' });
   } catch (err) {
     console.error('deleteLecturer error:', err);
@@ -66,7 +94,7 @@ exports.deleteLecturer = async (req, res) => {
   }
 };
 
-// Get All Lecturers
+// Retrieve all lecturers sorted alphabetically
 exports.getAllLecturers = async (req, res) => {
   try {
     const lecturers = await Lecturer.find().sort({ name: 1 });
@@ -76,7 +104,7 @@ exports.getAllLecturers = async (req, res) => {
   }
 };
 
-// Get Available Lecturers for a Time Slot
+// Find lecturers available for a given date and time slot
 exports.getAvailableLecturers = async (req, res) => {
   const { date, startTime, endTime } = req.query;
 
@@ -101,6 +129,7 @@ exports.getAvailableLecturers = async (req, res) => {
     }
 
     const availableLecturers = allLecturers.filter(lecturer => {
+      if (lecturer.isTL) return false;
       if (busyLecturerIds.has(lecturer._id.toString())) return false;
       const markedUnavailable = (lecturer.unavailable || []).some(
         u => u.date === date && checkTimeOverlap(startTime, endTime, u.startTime, u.endTime)
@@ -115,7 +144,7 @@ exports.getAvailableLecturers = async (req, res) => {
   }
 };
 
-// Assign a Lecturer to an Exam
+// Manually assign a lecturer to an exam subject if free of time conflicts
 exports.assignLecturer = async (req, res) => {
   const { lecturerId, examId, subjectCode, role = 'invigilator', date, startTime, endTime } = req.body;
 
@@ -158,7 +187,7 @@ exports.assignLecturer = async (req, res) => {
   }
 };
 
-// Unassign Lecturer from Exam
+// Unassign a lecturer from an exam session
 exports.unassignLecturer = async (req, res) => {
   const { lecturerId, examId, subjectCode } = req.body;
 
@@ -180,7 +209,7 @@ exports.unassignLecturer = async (req, res) => {
   }
 };
 
-// Get Exam Schedule for Logged-in Lecturer
+// Retrieve the exam duty schedule for the currently logged-in lecturer
 exports.getLecturerExamSchedule = async (req, res) => {
   try {
     const lecturer = await findLecturerForUser(req.user);

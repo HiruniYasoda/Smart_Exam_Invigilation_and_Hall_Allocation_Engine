@@ -1,8 +1,8 @@
 const Hall = require('../models/Hall');
+const AssignmentRequest = require('../models/AssignmentRequest');
+const Exam = require('../models/Exam');
 
-/**
- * Create a new examination hall.
- */
+// Create a new examination hall
 exports.createHall = async (req, res) => {
   try {
     const { name, capacity, location } = req.body;
@@ -39,9 +39,7 @@ exports.createHall = async (req, res) => {
   }
 };
 
-/**
- * Retrieve all examination halls.
- */
+// Retrieve all examination halls sorted by name
 exports.getAllHalls = async (req, res) => {
   try {
     const halls = await Hall.find().sort({ name: 1 });
@@ -52,12 +50,16 @@ exports.getAllHalls = async (req, res) => {
   }
 };
 
-/**
- * Update an examination hall by ID.
- */
+// Update an examination hall and sync renamed hall references across assignments and exams
 exports.updateHall = async (req, res) => {
   try {
     const { name, capacity, location } = req.body;
+    const existing = await Hall.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Hall not found' });
+    }
+
+    const previousName = existing.name;
     const updates = {};
 
     if (name !== undefined) updates.name = name.trim();
@@ -70,8 +72,16 @@ exports.updateHall = async (req, res) => {
     if (location !== undefined) updates.location = location.trim();
 
     const hall = await Hall.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
-    if (!hall) {
-      return res.status(404).json({ success: false, message: 'Hall not found' });
+
+    if (updates.name && updates.name !== previousName) {
+      await Promise.all([
+        AssignmentRequest.updateMany({ hallId: hall._id }, { $set: { hall: hall.name } }),
+        Exam.updateMany(
+          { 'subjects.assignedHall': previousName },
+          { $set: { 'subjects.$[s].assignedHall': hall.name } },
+          { arrayFilters: [{ 's.assignedHall': previousName }] }
+        )
+      ]);
     }
 
     res.status(200).json({ success: true, message: 'Hall updated successfully', hall });
@@ -81,15 +91,25 @@ exports.updateHall = async (req, res) => {
   }
 };
 
-/**
- * Delete an examination hall by ID.
- */
+// Delete an examination hall and clear stale references from assignments and exams
 exports.deleteHall = async (req, res) => {
   try {
     const hall = await Hall.findByIdAndDelete(req.params.id);
     if (!hall) {
       return res.status(404).json({ success: false, message: 'Hall not found' });
     }
+
+    await Promise.all([
+      AssignmentRequest.updateMany(
+        { $or: [{ hallId: hall._id }, { hall: hall.name }] },
+        { $set: { hall: '', hallId: null } }
+      ),
+      Exam.updateMany(
+        { 'subjects.assignedHall': hall.name },
+        { $set: { 'subjects.$[s].assignedHall': '' } },
+        { arrayFilters: [{ 's.assignedHall': hall.name }] }
+      )
+    ]);
 
     res.status(200).json({ success: true, message: 'Hall deleted successfully' });
   } catch (error) {
