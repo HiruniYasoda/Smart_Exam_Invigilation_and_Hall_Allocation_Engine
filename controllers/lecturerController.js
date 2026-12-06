@@ -4,6 +4,7 @@ const Exam = require('../models/Exam');
 const AssignmentRequest = require('../models/AssignmentRequest');
 const { checkTimeOverlap } = require('../services/allocationService');
 const { findLecturerForUser } = require('../utils/lecturerResolver');
+const { buildPagination } = require('../middlewares/validateRequest');
 
 // Create a lecturer profile and link to any matching User account by email
 exports.createLecturer = async (req, res) => {
@@ -94,9 +95,17 @@ exports.deleteLecturer = async (req, res) => {
   }
 };
 
-// Retrieve all lecturers sorted alphabetically
+// Retrieve lecturers sorted alphabetically with optional ?page=&limit= pagination
 exports.getAllLecturers = async (req, res) => {
   try {
+    const pagination = buildPagination(req.query);
+    if (pagination) {
+      const [data, total] = await Promise.all([
+        Lecturer.find().sort({ name: 1 }).skip(pagination.skip).limit(pagination.limit),
+        Lecturer.countDocuments()
+      ]);
+      return res.json({ success: true, data, page: pagination.page, limit: pagination.limit, total });
+    }
     const lecturers = await Lecturer.find().sort({ name: 1 });
     res.json(lecturers);
   } catch (err) {
