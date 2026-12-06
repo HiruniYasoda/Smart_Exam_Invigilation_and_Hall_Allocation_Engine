@@ -10,7 +10,7 @@ const allocationService = require('../services/allocationService');
  * Controller: Assignment, Invigilation, and Session Lifecycle Management
  */
 
-// POST /assignments/request
+// Create a manual assignment request for an exam subject
 const createRequest = async (req, res) => {
   try {
     const { examId, subjectCode, subjectName, date, startTime, endTime, supervisors, invigilators, hall } = req.body;
@@ -48,7 +48,7 @@ const createRequest = async (req, res) => {
   }
 };
 
-// GET /assignments/lecturer/schedule
+// Retrieve the logged-in lecturer's assigned exam duties
 const getLecturerSchedule = async (req, res) => {
   try {
     const lecturer = await findLecturerForUser(req.user);
@@ -72,7 +72,7 @@ const getLecturerSchedule = async (req, res) => {
   }
 };
 
-// GET /assignments/admin/view
+// Retrieve all assignment requests for administrative review
 const viewAllRequests = async (req, res) => {
   try {
     const requests = await AssignmentRequest.find()
@@ -87,7 +87,7 @@ const viewAllRequests = async (req, res) => {
   }
 };
 
-// PUT /assignments/status/:id
+// Update the workflow status of an assignment request with ownership enforcement
 const updateRequestStatus = async (req, res) => {
   try {
     const { status } = req.body;
@@ -132,7 +132,7 @@ const updateRequestStatus = async (req, res) => {
   }
 };
 
-// POST /assignments/finish
+// Mark an exam subject session as finished and sync exam status when all subjects finish
 const markSessionAsFinished = async (req, res) => {
   try {
     const { examId, subjectCode } = req.body;
@@ -151,10 +151,29 @@ const markSessionAsFinished = async (req, res) => {
       return res.status(404).json({ success: false, message: `Subject code ${subjectCode} not found in this exam` });
     }
 
-    // Role and ownership verification: only admin or assigned supervisor can mark as finished
+    // Role and assignment ownership verification
     const userRole = (req.user.role || '').toLowerCase();
     if (userRole !== 'admin' && userRole !== 'lecturer') {
       return res.status(403).json({ success: false, message: 'Forbidden: Insufficient privileges' });
+    }
+
+    if (userRole === 'lecturer') {
+      const lecturer = await findLecturerForUser(req.user);
+      const ownerIds = new Set([
+        req.user._id?.toString(),
+        req.user.id?.toString(),
+        lecturer?._id?.toString()
+      ].filter(Boolean));
+
+      const relatedAssignments = await AssignmentRequest.find({ examId, subjectCode }).lean();
+      const isAssigned = relatedAssignments.some(a =>
+        (a.supervisors || []).some(id => ownerIds.has(id.toString())) ||
+        (a.invigilators || []).some(id => ownerIds.has(id.toString()))
+      );
+
+      if (!isAssigned) {
+        return res.status(403).json({ success: false, message: 'Forbidden: You are not assigned to this exam session' });
+      }
     }
 
     // Update session status in DB
@@ -162,6 +181,18 @@ const markSessionAsFinished = async (req, res) => {
       { examId, subjectCode },
       { $set: { status: 'Finished' } }
     );
+
+    // Mark parent Exam as Finished if every subject in the session is finished
+    const examAssignments = await AssignmentRequest.find({ examId }).lean();
+    const allFinished =
+      exam.subjects.length > 0 &&
+      exam.subjects.every(sub =>
+        examAssignments.some(a => a.subjectCode === sub.code && a.status === 'Finished')
+      );
+    if (allFinished && exam.status !== 'Finished') {
+      exam.status = 'Finished';
+      await exam.save();
+    }
 
     const requiredCount = (subject.studentCount || 0) + (subject.repeaters || 0);
     const halls = await Hall.find();
@@ -185,7 +216,7 @@ const markSessionAsFinished = async (req, res) => {
     if (availableHalls.length === 0) {
       const warning = `No suitable hall meeting capacity (${requiredCount}) found for ${subject.name} (${subjectCode}) on ${exam.date}`;
       try {
-        await createNotification(req.user.id, warning);
+        await createNotification(req.user._id || req.user.id, warning);
       } catch (e) {
         console.error('Notification dispatch error:', e.message);
       }
@@ -199,11 +230,14 @@ const markSessionAsFinished = async (req, res) => {
   }
 };
 
-// GET /assignments/conflicts
+// Scan active assignments for overlapping staff or hall allocations
 const checkConflicts = async (req, res) => {
   try {
     const { date } = req.query;
-    const filter = date ? { date } : {};
+    const filter = {
+      status: { $nin: ['Finished', 'Rejected'] },
+      ...(date ? { date } : {})
+    };
 
     const assignments = await AssignmentRequest.find(filter);
     const conflicts = [];
@@ -261,7 +295,7 @@ const checkConflicts = async (req, res) => {
   }
 };
 
-// POST /assignments/auto-assign
+// Automatically allocate halls, supervisors, and invigilators for all open exams
 const autoAssignInvigilators = async (req, res) => {
   try {
     const exams = await Exam.find({ status: { $ne: 'Finished' } });
@@ -276,9 +310,15 @@ const autoAssignInvigilators = async (req, res) => {
       });
     }
 
-    const { assignments, warnings } = allocationService.autoAllocateStaff(exams, lecturers, halls);
+    const openExamIds = new Set(exams.map(e => e._id.toString()));
+    const sanitizedHalls = halls.map(h => ({
+      ...h,
+      bookings: (h.bookings || []).filter(b => !b.examId || !openExamIds.has(b.examId.toString()))
+    }));
 
-    // Persist allocations, exam metadata, and hall bookings
+    const { assignments, warnings } = allocationService.autoAllocateStaff(exams, lecturers, sanitizedHalls);
+
+    // Persist allocations, exam metadata, and synced hall bookings
     for (const alloc of assignments) {
       await AssignmentRequest.findOneAndUpdate(
         { examId: alloc.examId, subjectCode: alloc.subjectCode },
@@ -291,8 +331,8 @@ const autoAssignInvigilators = async (req, res) => {
           date: alloc.date,
           startTime: alloc.startTime,
           endTime: alloc.endTime,
-          hallId: alloc.hallId || undefined,
-          hall: alloc.hall || undefined,
+          hallId: alloc.hallId || null,
+          hall: alloc.hall || '',
           supervisors: alloc.supervisorIds,
           invigilators: alloc.invigilatorIds,
           status: 'Assigned'
@@ -305,30 +345,21 @@ const autoAssignInvigilators = async (req, res) => {
       if (examDoc) {
         const subjectDoc = examDoc.subjects.find(s => s.code === alloc.subjectCode);
         if (subjectDoc) {
-          if (alloc.hall) subjectDoc.assignedHall = alloc.hall;
-          if (alloc.supervisorNames.length > 0) {
-            subjectDoc.assignedSupervisor = alloc.supervisorNames.join(', ');
-          }
-          if (alloc.invigilatorNames.length > 0) {
-            subjectDoc.assignedInvigilator = alloc.invigilatorNames.join(', ');
-          }
+          subjectDoc.assignedHall = alloc.hall || '';
+          subjectDoc.assignedSupervisor = alloc.supervisorNames.join(', ');
+          subjectDoc.assignedInvigilator = alloc.invigilatorNames.join(', ');
         }
       }
 
-      // Persist hall booking if not already recorded
+      // Remove stale hall bookings for this exam+subject before inserting the current hall booking
+      await Hall.updateMany(
+        { 'bookings.examId': alloc.examId, 'bookings.subject': alloc.subjectCode },
+        { $pull: { bookings: { examId: alloc.examId, subject: alloc.subjectCode } } }
+      );
+
       if (alloc.hallId) {
         await Hall.updateOne(
-          {
-            _id: alloc.hallId,
-            bookings: {
-              $not: {
-                $elemMatch: {
-                  examId: alloc.examId,
-                  subject: alloc.subjectCode
-                }
-              }
-            }
-          },
+          { _id: alloc.hallId },
           {
             $push: {
               bookings: {
@@ -371,7 +402,7 @@ const autoAssignInvigilators = async (req, res) => {
     if (warnings.length > 0) {
       for (const warning of warnings) {
         try {
-          await createNotification(req.user.id, warning);
+          await createNotification(req.user._id || req.user.id, warning);
         } catch (e) {
           console.error('Notification dispatch error:', e.message);
         }

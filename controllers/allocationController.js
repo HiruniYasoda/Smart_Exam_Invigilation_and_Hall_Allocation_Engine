@@ -4,11 +4,7 @@ const Lecturer = require('../models/Lecturer');
 const Hall = require('../models/Hall');
 const OverrideLog = require('../models/OverrideLog');
 
-/**
- * @desc Log override actions like manual changes to halls, lecturers, etc.
- * @route POST /api/assignments/override-log
- * @access Admin
- */
+// Log a manual administrative override event
 exports.logOverrides = async (req, res) => {
   try {
     const { action, target, targetId, details } = req.body;
@@ -32,11 +28,7 @@ exports.logOverrides = async (req, res) => {
   }
 };
 
-/**
- * @desc Manually override an exam allocation (supervisors, invigilators, hall) and record OverrideLog
- * @route POST /api/assignments/override
- * @access Admin
- */
+// Manually override an exam allocation's staff or hall and record an audit log
 exports.overrideAllocation = async (req, res) => {
   try {
     const { assignmentId, supervisorIds, invigilatorIds, hall, reason } = req.body;
@@ -56,7 +48,7 @@ exports.overrideAllocation = async (req, res) => {
 
     let resolvedHallId = assignment.hallId;
     if (hall !== undefined) {
-      const hallDoc = await Hall.findOne({ name: hall });
+      const hallDoc = hall ? await Hall.findOne({ name: hall }) : null;
       resolvedHallId = hallDoc?._id || null;
     }
 
@@ -79,7 +71,9 @@ exports.overrideAllocation = async (req, res) => {
     if (exam) {
       const subject = exam.subjects.find(s => s.code === assignment.subjectCode);
       if (subject) {
-        if (nextHallName) subject.assignedHall = nextHallName;
+        if (hall !== undefined) {
+          subject.assignedHall = nextHallName || '';
+        }
         subject.assignedSupervisor = supervisorNames.join(', ');
         subject.assignedInvigilator = invigilatorNames.join(', ');
         await exam.save();
@@ -139,11 +133,7 @@ exports.overrideAllocation = async (req, res) => {
   }
 };
 
-/**
- * @desc List recent manual override audit logs
- * @route GET /api/assignments/overrides
- * @access Admin
- */
+// Retrieve the most recent manual override audit logs
 exports.getOverrideLogs = async (req, res) => {
   try {
     const logs = await OverrideLog.find()
