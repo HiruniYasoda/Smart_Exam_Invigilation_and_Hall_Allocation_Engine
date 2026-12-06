@@ -18,6 +18,7 @@ const AssignmentRequest = require('../models/AssignmentRequest');
 const PayRate = require('../models/PayRate');
 const { hashPassword } = require('../utils/passwordUtils');
 
+// Populate MongoDB with sample users, ranked lecturers, halls, exams, and default pay rates
 async function seedDatabase() {
   console.log('Connecting to MongoDB at:', config.MONGO_URI);
   await mongoose.connect(config.MONGO_URI);
@@ -135,6 +136,36 @@ async function seedDatabase() {
         availability: [
           { date: '2026-12-10', startTime: '08:00', endTime: '17:00' }
         ]
+      },
+      {
+        name: 'Mr. R. Bandara',
+        email: 'bandara@susl.ac.lk',
+        department: 'Computing',
+        rank: 'Lecturer (Unconfirmed)',
+        dutyCount: 0,
+        availability: [
+          { date: '2026-12-10', startTime: '08:00', endTime: '17:00' }
+        ]
+      },
+      {
+        name: 'Ms. T. Wijesinghe',
+        email: 'wijesinghe@susl.ac.lk',
+        department: 'Computing',
+        rank: 'Lecturer (Probationary)',
+        dutyCount: 0,
+        availability: [
+          { date: '2026-12-10', startTime: '08:00', endTime: '17:00' }
+        ]
+      },
+      {
+        name: 'Mr. D. Senanayake',
+        email: 'senanayake@susl.ac.lk',
+        department: 'Computing',
+        rank: 'Lab Attendant (Grade III)',
+        dutyCount: 0,
+        availability: [
+          { date: '2026-12-10', startTime: '08:00', endTime: '17:00' }
+        ]
       }
     ]);
     console.log(`Seeded ${lecturers.length} lecturers with academic seniority ranks.`);
@@ -181,7 +212,7 @@ async function seedDatabase() {
             name: 'Software Architecture',
             code: 'CS301',
             department: 'Computing',
-            studentCount: 80,
+            studentCount: 35,
             repeaters: 5,
             assignedHall: 'Computing Hall 01',
             setterId: lecturers[0]._id
@@ -190,7 +221,7 @@ async function seedDatabase() {
             name: 'Database Engineering',
             code: 'CS302',
             department: 'Computing',
-            studentCount: 35,
+            studentCount: 20,
             repeaters: 0,
             setterId: lecturers[1]._id
           }
@@ -206,8 +237,8 @@ async function seedDatabase() {
             name: 'Algorithms & Complexity',
             code: 'CS204',
             department: 'Computing',
-            studentCount: 190,
-            repeaters: 10,
+            studentCount: 50,
+            repeaters: 5,
             setterId: lecturers[0]._id
           }
         ]
