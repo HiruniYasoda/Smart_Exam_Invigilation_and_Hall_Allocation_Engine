@@ -1,12 +1,38 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
-const { hasTimeOverlap, isTimeOverlap, getTodayDate } = require('../utils/timeUtils');
+const {
+  hasTimeOverlap,
+  isTimeOverlap,
+  getTodayDate,
+  parseTimeToMinutes,
+  isValidDateFormat,
+  validateExamSlot
+} = require('../utils/timeUtils');
 
 describe('Time Utilities - Unit Tests', () => {
 
+  describe('parseTimeToMinutes() & validateExamSlot()', () => {
+    it('parses unpadded and zero-padded HH:MM strings accurately', () => {
+      assert.strictEqual(parseTimeToMinutes('9:00'), 540);
+      assert.strictEqual(parseTimeToMinutes('09:30'), 570);
+      assert.strictEqual(parseTimeToMinutes('25:00'), null);
+    });
+
+    it('validates calendar dates and rejects impossible dates', () => {
+      assert.strictEqual(isValidDateFormat('2026-12-10'), true);
+      assert.strictEqual(isValidDateFormat('2026-02-30'), false);
+    });
+
+    it('rejects exam slots where endTime is not after startTime', () => {
+      assert.strictEqual(validateExamSlot('2026-12-10', '09:00', '11:00'), null);
+      assert.match(validateExamSlot('2026-12-10', '11:00', '09:00'), /strictly after/i);
+    });
+  });
+
   describe('hasTimeOverlap()', () => {
-    it('detects overlapping time strings', () => {
+    it('detects overlapping time strings including unpadded hours', () => {
       assert.strictEqual(hasTimeOverlap('08:00', '10:00', '09:00', '11:00'), true);
+      assert.strictEqual(hasTimeOverlap('9:00', '11:00', '10:00', '12:00'), true);
     });
 
     it('returns false for disjoint contiguous periods', () => {
