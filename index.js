@@ -4,6 +4,7 @@ const cors = require('cors');
 const dotenv = require('dotenv');
 const routes = require('./routes/index');
 const { errorHandler } = require('./middlewares/errorHandler');
+const { requestLogger } = require('./middlewares/logger');
 
 dotenv.config();
 
@@ -19,29 +20,24 @@ const allowedOrigins = new Set(
     .filter(Boolean)
 );
 
+// Check whether an incoming request origin is permitted by CORS policy
+function checkCorsOrigin(origin, callback) {
+  if (!origin || allowedOrigins.has(origin)) {
+    return callback(null, true);
+  }
+  return callback(new Error('Not allowed by CORS'));
+}
+
 app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.has(origin)) {
-      return callback(null, true);
-    }
-    return callback(new Error('Not allowed by CORS'));
-  },
+  origin: checkCorsOrigin,
   credentials: true
 }));
 
-// Body parsing middlewares
+// Body parsing and request logging middlewares
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
-// Database connection lifecycle
 if (config.NODE_ENV !== 'test') {
-  mongoose.connect(config.MONGO_URI)
-    .then(() => {
-      console.log('MongoDB connected successfully');
-    })
-    .catch(err => {
-      console.error('MongoDB connection error:', err.message);
-    });
+  app.use(requestLogger);
 }
 
 // API Routes
@@ -55,12 +51,24 @@ app.use((req, res) => {
 // Centralized error handler
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 3000;
+const PORT = config.PORT || 3000;
 
-if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
-  });
+// Connect to MongoDB before starting the HTTP server
+async function startServer() {
+  try {
+    await mongoose.connect(config.MONGO_URI);
+    console.log('MongoDB connected successfully');
+    app.listen(PORT, () => {
+      console.log(`Server is running on port ${PORT}`);
+    });
+  } catch (err) {
+    console.error('MongoDB connection error:', err.message);
+    process.exit(1);
+  }
+}
+
+if (require.main === module && config.NODE_ENV !== 'test') {
+  startServer();
 }
 
 module.exports = app;
