@@ -4,6 +4,7 @@ try {
   jwt = require('jsonwebtoken');
 } catch (e) {}
 
+// Sign a JWT token with expiration using jsonwebtoken or native HMAC fallback
 function signJwtToken(payload, secret, expiresIn) {
   if (jwt && typeof jwt.sign === 'function') {
     return jwt.sign(payload, secret, { expiresIn });
@@ -256,12 +257,10 @@ exports.getUserProfile = async (req, res) => {
   }
 };
 
-/**
- * Update authenticated user profile and linked lecturer record.
- */
+// Update authenticated user profile and linked lecturer record (including leave & unavailability)
 exports.updateUserProfile = async (req, res) => {
   try {
-    const { name, email, department, contact } = req.body;
+    const { name, email, department, contact, isTL, unavailable } = req.body;
     const user = await User.findById(req.user.id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
@@ -288,6 +287,8 @@ exports.updateUserProfile = async (req, res) => {
       if (email !== undefined) lecturer.email = user.email;
       if (department !== undefined && department.trim()) lecturer.department = department.trim();
       if (contact !== undefined) lecturer.contact = contact.trim();
+      if (isTL !== undefined) lecturer.isTL = Boolean(isTL);
+      if (Array.isArray(unavailable)) lecturer.unavailable = unavailable;
       await lecturer.save();
     }
 
